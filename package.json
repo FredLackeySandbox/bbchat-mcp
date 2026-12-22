@@ -1,0 +1,29 @@
+{
+  "name": "bbchat-mcp",
+  "version": "0.1.0",
+  "description": "Universal Model Context Protocol (MCP) server and native Claude Code Channels bridge for self-hosted BotBrain Chat workspaces.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "bbchat-mcp": "./bin/bbchat-mcp.js"
+  },
+  "scripts": {
+    "test": "node --test tests/*.mjs",
+    "start": "node ./bin/bbchat-mcp.js serve"
+  },
+  "keywords": [
+    "botbrain",
+    "botbrain-chat",
+    "bbchat",
+    "mcp",
+    "model-context-protocol",
+    "claude-code",
+    "claude-channels",
+    "codex",
+    "cursor",
+    "opencode"
+  ]
+}
