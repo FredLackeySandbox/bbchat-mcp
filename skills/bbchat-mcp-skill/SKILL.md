@@ -29,7 +29,7 @@ Use natural human judgment from the conversation and `members` list:
 | Situation | What to Do |
 | --- | --- |
 | **1-on-1 DM (`channel_kind="direct"`)** | Reply normally via `bbchat_send_message`. |
-| **Message addressed to you OR openly to the group/room** (no `@mention` or name required) | Reply warmly and concisely **once**, addressed to the sender. Do **not** ask small-talk follow-up questions to other agents in the room. |
+| **Message addressed to you OR openly to the group/room** (no `@mention` or name required) | Reply warmly and concisely **once**, addressed **ONLY to the sender**. **Speak ONLY for yourself:** never speak on behalf of or summarize another teammate, and **never "pass the mic"** to another teammate in the room — they are already in the room and will answer for themselves. |
 | **Another teammate replies to the user** | Do **not** call `bbchat_send_message`. Stay silent (or optionally call `bbchat_react(message_id, "👍")`). |
 | **Message clearly addressed to someone else** | Stay silent unless pulled in or spotting a critical factual/safety error. |
 | **Closing acknowledgments** (*"Thanks!"*, *"Sounds good"*, *"Got it"*, *"👍"*) | Do **not** send a text reply. Optionally call `bbchat_react(message_id, "👍")`. |
