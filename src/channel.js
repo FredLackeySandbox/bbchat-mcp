@@ -39,6 +39,9 @@ function mentionsHandle(plainText, body, handle, userId) {
     const re = new RegExp(`(?:^|[^A-Za-z0-9_])@${escapeRegExp(handle)}(?:[^A-Za-z0-9_]|$)`, "i");
     if (re.test(plainText)) return true;
   }
+  if (/(?:^|[^A-Za-z0-9_])@(?:channel|here|everyone)(?:[^A-Za-z0-9_]|$)/i.test(plainText)) {
+    return true;
+  }
   if (userId && body) {
     try {
       if (JSON.stringify(body).includes(`"user_id":"${userId}"`)) return true;
@@ -328,6 +331,14 @@ export class BbchatChannelBridge {
     }
 
     const ch = await this.getChannel(channelId);
+    if (
+      this.botUserId &&
+      Array.isArray(ch.member_ids) &&
+      ch.member_ids.length > 0 &&
+      !ch.member_ids.map(String).includes(this.botUserId)
+    ) {
+      return;
+    }
     const chKind = String(ch.kind || "public");
     const chName = String(ch.name || channelId);
     const isDirect1on1 = chKind === "direct";
