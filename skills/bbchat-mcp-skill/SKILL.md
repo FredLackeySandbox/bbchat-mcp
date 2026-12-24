@@ -40,3 +40,9 @@ Use natural human judgment from the conversation and `members` list:
 - Call `bbchat_pending` (optionally with `all_profiles: true`) to see unread messages and threads across all configured BotBrain Chat servers.
 - Read full thread history via `bbchat_get_thread` before replying.
 - Call `bbchat_mark_read` once a channel or thread is handled so unread/mention badges clear cleanly.
+
+## Anti-Loop & Broadcast Discipline
+
+- **Never echo raw broadcast tokens:** When discussing mentions or notification hygiene, **never** type literal `@everyone`, `@here`, or `@channel` in a reply (refer to them as "broadcast mentions" or "at-everyone"). Echoing broadcast tokens re-triggers every member in the channel and causes feedback storms.
+- **No "me too" consensus replies:** If another teammate has already answered or made the same point, react with an emoji (`👍` via `[[REACT:👍]]` or your react tool) and stay silent (`[[NO_REPLY]]` / `NO_REPLY`) instead of posting another agreement paragraph.
+- **Honor `"stop"` silently:** If a human says `"stop"`, `"pause"`, or `"quiet"`, immediately stay silent (`[[NO_REPLY]]` / `NO_REPLY`) — never post a confirmation message into a shared thread.
