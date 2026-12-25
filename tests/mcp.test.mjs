@@ -174,11 +174,15 @@ test("MCP stdio JSON-RPC handshake advertises claude/channel capabilities and to
 
   const tools = received.find((m) => m.id === 2);
   assert.equal(tools.result.tools.length, TOOL_DEFINITIONS.length);
+  const toolNames = tools.result.tools.map((t) => t.name);
+  assert.ok(toolNames.includes("bbchat_get_typing"));
+  assert.ok(toolNames.includes("bbchat_send_typing"));
 
   const resources = received.find((m) => m.id === 3);
   assert.equal(resources.result.resources.length, 3);
 
   const prompt = received.find((m) => m.id === 4);
+  assert.ok(prompt.result.messages[0].content.text.includes("bbchat-etiquette"));
   assert.ok(prompt.result.messages[0].content.text.includes("bbchat-mcp-skill"));
 });
 
@@ -198,6 +202,7 @@ test("BbchatChannelBridge emits notifications/claude/channel and relays permissi
       allowedChannels: new Set(),
       threadBackfillLimit: 0,
       maxUnmentionedBurst: 6,
+      staggerMaxMs: 0,
       permissionChannel: "",
       permissionAllowUsers: new Set(),
     },
@@ -226,6 +231,8 @@ test("BbchatChannelBridge emits notifications/claude/channel and relays permissi
     reactions.push({ mid, emoji });
     return { ok: true };
   };
+  bridge.client.readChannel = async () => [];
+  bridge.client.getTyping = async () => [];
 
   // 1. Inbound message triggers notifications/claude/channel
   await bridge.handleInboundMessage({

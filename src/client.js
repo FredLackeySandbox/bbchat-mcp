@@ -267,6 +267,23 @@ export class BbchatClient {
     );
   }
 
+  async sendTyping(channelId, { threadRootId = null } = {}) {
+    return this.request(
+      "POST",
+      `/v1/channels/${encodeURIComponent(channelId)}/typing`,
+      { thread_root_id: threadRootId || null },
+    );
+  }
+
+  async getTyping(channelId, { threadRootId = null } = {}) {
+    const qs = threadRootId ? `?thread_root_id=${encodeURIComponent(threadRootId)}` : "";
+    const data = await this.request(
+      "GET",
+      `/v1/channels/${encodeURIComponent(channelId)}/typing${qs}`,
+    );
+    return Array.isArray(data?.typers) ? data.typers : [];
+  }
+
   buildWsUrl(afterSeq = null) {
     const wsBase = this.baseUrl.replace(/^http/i, "ws");
     const params = new URLSearchParams({ token: this.token });

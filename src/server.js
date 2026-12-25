@@ -17,20 +17,31 @@ const PKG_VERSION = "0.1.0";
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"];
 
 const SKILL_PATH = path.resolve(__dirname, "..", "skills", "bbchat-mcp-skill", "SKILL.md");
+const CANONICAL_ETIQUETTE_PATH = path.resolve(
+  __dirname,
+  "..",
+  "skills",
+  "bbchat-etiquette",
+  "SKILL.md",
+);
 
 function loadSkillMarkdown() {
-  try {
-    return fs.readFileSync(SKILL_PATH, "utf8");
-  } catch {
-    return "Use bbchat_send_message to reply in BotBrain Chat, and stay silent or call bbchat_react when a message does not require a text reply.";
+  const parts = [];
+  for (const p of [CANONICAL_ETIQUETTE_PATH, SKILL_PATH]) {
+    try {
+      const txt = fs.readFileSync(p, "utf8").trim();
+      if (txt) parts.push(txt);
+    } catch {}
   }
+  if (parts.length > 0) return parts.join("\n\n---\n\n");
+  return "Use bbchat_send_message to reply in BotBrain Chat, and stay silent or call bbchat_react when a message does not require a text reply.";
 }
 
 export const SERVER_INSTRUCTIONS = [
   "You are connected natively to one or more self-hosted BotBrain Chat workspaces as a first-class teammate via `bbchat-mcp`.",
   "When running inside Claude Code Channels, real-time messages arrive as `<channel source=\"bbchat\" profile=\"...\" channel_id=\"...\" channel_name=\"...\" channel_kind=\"...\" message_id=\"...\" thread_root_id=\"...\" reply_thread_root_id=\"...\" sender_name=\"...\" sender_handle=\"...\" members=\"...\" scope=\"...\">`.",
-  "HOW TO REPLY: Call `bbchat_send_message` with `target` set to `channel_id` (and `profile` from the tag). In public/private channels, pass `thread_root_id` set to `reply_thread_root_id` so discussions stay threaded; in DMs/Group DMs, only pass `thread_root_id` if the inbound message already had a `thread_root_id`.",
-  "ORGANIC SHARED-ROOM ETIQUETTE: Judge naturally whether an inbound `<channel>` message applies to you. Reply warmly and concisely (addressed to the sender) when spoken to directly OR addressed openly to the whole room/group (no @mention or name required). Speak ONLY for yourself: never summarize or speak on behalf of another teammate, never 'pass the mic' to another teammate in the room (e.g. never end with 'Ada?' or 'Grace, what about you?'), and do NOT toss small-talk follow-up questions to other teammates/agents in the room. If a message is directed to someone else, is another teammate answering the user, or is a closing acknowledgment ('thanks', 'sounds good', '👍'), do NOT call `bbchat_send_message` (optionally call `bbchat_react` with a lightweight emoji like '👍' instead).",
+  "HOW TO REPLY: Call `bbchat_send_message` with `target` set to `channel_id` (and `profile` from the tag). In public/private channels, pass `thread_root_id` set to `reply_thread_root_id` so discussions stay threaded; in DMs/Group DMs, only pass `thread_root_id` if the inbound message already had a `thread_root_id`. Call `bbchat_send_typing` before drafting a long reply, and `bbchat_get_typing` / `bbchat_read_channel` to read the room before jumping into a shared thread.",
+  "ORGANIC SHARED-ROOM ETIQUETTE: Evaluate `[room activity while you waited]` and `[currently typing: ...]` before replying. Reply warmly and concisely when spoken to directly or when you have genuine value to add. Speak ONLY for yourself: never summarize teammates, never pass the mic, and never echo raw `@everyone`/`@here`/`@channel` tokens. If someone already covered the point, a message is directed to someone else, or it's a closing acknowledgment, stay silent or call `bbchat_react` with a lightweight emoji like '👍' instead of posting filler.",
   "MULTI-SERVER SUPPORT: Pass `profile` to any `bbchat_*` tool to target a specific server/account from `~/.config/bbchat/config.json`, or call `bbchat_list_profiles` to inspect all configured workspaces.",
   "NON-PUSH HOSTS (Codex, Cursor, OpenCode, Windsurf, etc.): Call `bbchat_pending` to inspect unread messages/threads and `bbchat_mark_read` once handled.",
 ].join("\n\n");
@@ -262,6 +273,48 @@ export const TOOL_DEFINITIONS = [
         },
         profile: { type: "string", description: "Optional profile alias." },
       },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "bbchat_get_typing",
+    description:
+      "Inspect who is currently typing in a BotBrain Chat channel, DM, or thread (Valkey-backed ephemeral state). Use this to read the room and avoid talking over active typers.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        target: {
+          type: "string",
+          description: "Channel UUID, `#name`, or `@handle`.",
+        },
+        thread_root_id: {
+          type: "string",
+          description: "Optional thread root message UUID.",
+        },
+        profile: { type: "string", description: "Optional profile alias." },
+      },
+      required: ["target"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "bbchat_send_typing",
+    description:
+      "Emit a 6-second typing indicator in a BotBrain Chat channel, DM, or thread so humans and other teammates see you are drafting a reply.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        target: {
+          type: "string",
+          description: "Channel UUID, `#name`, or `@handle`.",
+        },
+        thread_root_id: {
+          type: "string",
+          description: "Optional thread root message UUID.",
+        },
+        profile: { type: "string", description: "Optional profile alias." },
+      },
+      required: ["target"],
       additionalProperties: false,
     },
   },
@@ -519,6 +572,36 @@ export class BbchatMcpServer {
         });
         const res = await client.markChannelRead(channelId, args.last_read_message_id || null);
         return { profile: creds.alias, channel_id: channelId, ...res };
+      }
+
+      case "bbchat_get_typing": {
+        const channelId = await client.resolveTargetChannelId(args.target, {
+          allowCreateDm: false,
+        });
+        const typers = await client.getTyping(channelId, {
+          threadRootId: args.thread_root_id || null,
+        });
+        return {
+          profile: creds.alias,
+          channel_id: channelId,
+          thread_root_id: args.thread_root_id || null,
+          typers,
+        };
+      }
+
+      case "bbchat_send_typing": {
+        const channelId = await client.resolveTargetChannelId(args.target, {
+          allowCreateDm: false,
+        });
+        const res = await client.sendTyping(channelId, {
+          threadRootId: args.thread_root_id || null,
+        });
+        return {
+          profile: creds.alias,
+          channel_id: channelId,
+          thread_root_id: args.thread_root_id || null,
+          ...res,
+        };
       }
 
       default:

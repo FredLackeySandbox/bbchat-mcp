@@ -34,18 +34,23 @@ function escapeRegExp(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function mentionsHandle(plainText, body, handle, userId) {
+function isDirectMention(plainText, body, handle, userId) {
   if (handle) {
     const re = new RegExp(`(?:^|[^A-Za-z0-9_])@${escapeRegExp(handle)}(?:[^A-Za-z0-9_]|$)`, "i");
     if (re.test(plainText)) return true;
-  }
-  if (/(?:^|[^A-Za-z0-9_])@(?:channel|here|everyone)(?:[^A-Za-z0-9_]|$)/i.test(plainText)) {
-    return true;
   }
   if (userId && body) {
     try {
       if (JSON.stringify(body).includes(`"user_id":"${userId}"`)) return true;
     } catch {}
+  }
+  return false;
+}
+
+function mentionsHandle(plainText, body, handle, userId) {
+  if (isDirectMention(plainText, body, handle, userId)) return true;
+  if (/(?:^|[^A-Za-z0-9_])@(?:channel|here|everyone)(?:[^A-Za-z0-9_]|$)/i.test(plainText)) {
+    return true;
   }
   return false;
 }
@@ -123,6 +128,8 @@ export class BbchatChannelBridge {
     this.usersCache = new Map();
     this.dedupIds = new Set();
     this.participatedThreads = new Set();
+    this.lastSpokeAt = new Map();
+    this.peerTyping = new Map();
     this.backfilledThreads = new Set();
     this.unmentionedPushTimes = new Map();
 
@@ -219,10 +226,37 @@ export class BbchatChannelBridge {
       this.participatedThreads.add(String(threadRootId));
     }
     if (channelId) {
+      const roomKey = threadRootId ? `${channelId}:thread:${threadRootId}` : String(channelId);
+      this.lastSpokeAt.set(roomKey, Date.now());
       this.lastInboundRoute = {
         channelId: String(channelId),
         threadRootId: threadRootId ? String(threadRootId) : null,
       };
+    }
+  }
+
+  recordPeerTyping(channelId, threadRootId, userId) {
+    if (!channelId || !userId || userId === this.botUserId) return;
+    const roomKey = threadRootId ? `${channelId}:thread:${threadRootId}` : String(channelId);
+    const map = this.peerTyping.get(roomKey) || new Map();
+    map.set(String(userId), Date.now() + 6000);
+    this.peerTyping.set(roomKey, map);
+  }
+
+  async hasActivePeerTypers(channelId, threadRootId) {
+    const roomKey = threadRootId ? `${channelId}:thread:${threadRootId}` : String(channelId);
+    const map = this.peerTyping.get(roomKey);
+    if (map) {
+      const now = Date.now();
+      for (const [uid, exp] of map.entries()) if (exp <= now) map.delete(uid);
+      if (map.size > 0) return true;
+      this.peerTyping.delete(roomKey);
+    }
+    try {
+      const typers = await this.client.getTyping(channelId, { threadRootId });
+      return typers.some((t) => String(t.user_id) !== this.botUserId);
+    } catch {
+      return false;
     }
   }
 
@@ -355,7 +389,8 @@ export class BbchatChannelBridge {
       }
     }
 
-    const hasMention = mentionsHandle(plainText, msg.body, this.botHandle, this.botUserId);
+    const directMention = isDirectMention(plainText, msg.body, this.botHandle, this.botUserId);
+    const hasMention = directMention || mentionsHandle(plainText, msg.body, this.botHandle, this.botUserId);
     const allMentions = extractAllMentions(plainText);
     const inParticipatedThread = Boolean(
       this.options.autoJoinThreads && threadRootId && this.participatedThreads.has(threadRootId),
@@ -374,6 +409,29 @@ export class BbchatChannelBridge {
         !inParticipatedThread
       ) {
         return;
+      }
+    }
+
+    // Staggered organic turn-taking gate for non-direct shared-room messages
+    const roomKey = threadRootId ? `${channelId}:thread:${threadRootId}` : channelId;
+    this.peerTyping.get(roomKey)?.delete(authorId);
+    if (!isDirect1on1 && !directMention && this.options.staggerMaxMs !== 0) {
+      const recentlySpoke = Date.now() - (this.lastSpokeAt.get(roomKey) ?? 0) < 300_000;
+      const minMs = recentlySpoke ? 1200 : (this.options.staggerMinMs ?? 2000);
+      const maxMs = recentlySpoke ? 3500 : (this.options.staggerMaxMs ?? 10_000);
+      const jitterMs = Math.round(minMs + Math.random() * Math.max(0, maxMs - minMs));
+      const startedWait = Date.now();
+      await sleep(jitterMs, this.abortController.signal);
+      if (this.abortController.signal.aborted) return;
+
+      const typingCapMs = this.options.typingHoldMaxMs ?? 20_000;
+      while (Date.now() - startedWait < typingCapMs) {
+        if (this.abortController.signal.aborted) return;
+        const someoneTyping = await this.hasActivePeerTypers(channelId, threadRootId);
+        if (!someoneTyping) break;
+        const stepMs = Math.round(3500 + Math.random() * 2000);
+        const remaining = typingCapMs - (Date.now() - startedWait);
+        await sleep(Math.min(stepMs, Math.max(250, remaining)), this.abortController.signal);
       }
     }
 
@@ -401,6 +459,47 @@ export class BbchatChannelBridge {
       const backfill = await this.fetchThreadBackfill(threadRootId, msgId);
       if (backfill) content = backfill + content;
       this.participatedThreads.add(threadRootId);
+    }
+
+    // Live "Read the Room" snapshot right before emitting to the agent
+    if (!isDirect1on1) {
+      try {
+        const [recentMsgs, typers] = await Promise.all([
+          threadRootId
+            ? this.client.getMessage(threadRootId, { includeThread: true }).then((d) => d?.replies || [])
+            : this.client.readChannel(channelId, { limit: 10 }).then((d) => (Array.isArray(d) ? d : d?.messages || [])),
+          this.client.getTyping(channelId, { threadRootId }).catch(() => []),
+        ]);
+        const msgCreatedAt = String(msg.created_at || "");
+        const newer = recentMsgs.filter(
+          (m) =>
+            m?.id &&
+            String(m.id) !== msgId &&
+            (!msgCreatedAt || !m.created_at || String(m.created_at) > msgCreatedAt),
+        );
+        if (newer.length > 0) {
+          const updateLines = ["\n[room activity while you waited]"];
+          for (const nm of newer.slice(-6)) {
+            const na = await this.getUser(String(nm.author_id || ""));
+            const txt = String(nm.plain_text || "").trim();
+            if (txt && !isInternalNotice(txt)) {
+              updateLines.push(`- ${na.display_name || na.handle} (@${na.handle || ""}): ${txt}`);
+            }
+          }
+          if (updateLines.length > 1) {
+            updateLines.push(
+              "[etiquette check: if someone already covered this, react with bbchat_react or stay silent.]",
+            );
+            content += updateLines.join("\n");
+          }
+        }
+        const otherTypers = typers
+          .filter((t) => String(t.user_id) !== this.botUserId)
+          .map((t) => `${t.display_name || t.handle} (@${t.handle})`);
+        if (otherTypers.length > 0) {
+          content += `\n[currently typing: ${otherTypers.join(", ")}]`;
+        }
+      } catch {}
     }
 
     const memberLabels = [];
@@ -520,6 +619,14 @@ export class BbchatChannelBridge {
             }
             if (et === "user_updated" && payload.user?.id) {
               this.usersCache.set(String(payload.user.id), payload.user);
+              return;
+            }
+            if (et === "typing_started" && payload.channel_id && payload.user_id) {
+              this.recordPeerTyping(
+                String(payload.channel_id),
+                payload.thread_root_id ? String(payload.thread_root_id) : null,
+                String(payload.user_id),
+              );
               return;
             }
             if (et === "message_created" && payload.message) {
