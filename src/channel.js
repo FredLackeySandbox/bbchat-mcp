@@ -116,6 +116,7 @@ export class BbchatChannelBridge {
       url: profile.url,
       token: profile.token,
       alias: profile.alias,
+      configPath: options?.configPath || "",
     });
 
     this.botUserId = "";
@@ -590,6 +591,9 @@ export class BbchatChannelBridge {
 
           ws.addEventListener("open", () => {
             delayMs = 2000;
+            try {
+              ws.send(JSON.stringify(this.client.wsHelloFrame()));
+            } catch {}
             this.log(`[bbchat-mcp:${this.profile.alias}] WebSocket channel live for @${this.botHandle}`);
             pingTimer = setInterval(() => {
               if (ws.readyState === WebSocket.OPEN) {

@@ -363,6 +363,7 @@ export class BbchatMcpServer {
         url: creds.url,
         token: creds.token,
         alias: creds.alias,
+        configPath: this.cliOpts.configPath || "",
       }),
     };
   }
@@ -405,7 +406,7 @@ export class BbchatMcpServer {
       if (!this.primaryAlias) this.primaryAlias = prof.alias;
       const bridge = new BbchatChannelBridge({
         profile: prof,
-        options: this.channelOpts,
+        options: { ...this.channelOpts, configPath: this.cliOpts.configPath || "" },
         emitNotification: (method, params) => this.emitNotification(method, params),
         log: this.log,
       });
@@ -431,7 +432,12 @@ export class BbchatMcpServer {
       const results = [];
       let anyPending = false;
       for (const p of cfg.profiles) {
-        const c = new BbchatClient({ url: p.server_url, token: p.token, alias: p.alias });
+        const c = new BbchatClient({
+          url: p.server_url,
+          token: p.token,
+          alias: p.alias,
+          configPath: this.cliOpts.configPath || "",
+        });
         try {
           const data = await c.listPending({
             mentionsOnly: Boolean(args.mentions_only),

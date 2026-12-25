@@ -15,6 +15,7 @@ import {
   parsePermissionVerdict,
   sanitizeChannelMeta,
 } from "../src/channel.js";
+import { BbchatClient, CLIENT_ID } from "../src/client.js";
 import { BbchatMcpServer, TOOL_DEFINITIONS } from "../src/server.js";
 
 test("markdownToRichtext converts inline styles, quotes, lists, and code blocks", () => {
@@ -276,4 +277,76 @@ test("BbchatChannelBridge emits notifications/claude/channel and relays permissi
   assert.equal(emitted[1].method, "notifications/claude/channel/permission");
   assert.deepEqual(emitted[1].params, { request_id: "tbxkq", behavior: "allow" });
   assert.deepEqual(reactions, [{ mid: "msg-2", emoji: "✅" }]);
+});
+
+test("BbchatClient sends client identification headers, persists installation ID, and builds WS hello frame", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bbchat-mcp-id-"));
+  const idFile = path.join(dir, "installation-id");
+  const seenHeaders = [];
+  const origFetch = globalThis.fetch;
+
+  globalThis.fetch = async (_url, init) => {
+    seenHeaders.push({ ...(init?.headers || {}) });
+    const count = seenHeaders.length;
+    return new Response(JSON.stringify({ user: { id: "u1", handle: "claude" } }), {
+      status: 200,
+      headers: count === 1 ? { "X-BBChat-Installation-Id": "m4n5p6q7r8" } : {},
+    });
+  };
+
+  try {
+    const client = new BbchatClient({
+      url: "http://localhost:8080",
+      token: "bbpat_test",
+      installationIdFile: idFile,
+      env: {},
+    });
+    assert.equal(CLIENT_ID, "bbchat-mcp/0.1.0");
+    assert.deepEqual(client.wsHelloFrame(), { type: "hello", client: "bbchat-mcp/0.1.0" });
+
+    await client.whoami();
+    assert.equal(seenHeaders[0]["X-BBChat-Client"], "bbchat-mcp/0.1.0");
+    assert.equal(seenHeaders[0]["User-Agent"], "bbchat-mcp/0.1.0");
+    assert.equal(seenHeaders[0]["X-BBChat-Installation-Id"], undefined);
+    assert.equal(client.installationId, "M4N5P6Q7R8");
+    assert.equal(fs.readFileSync(idFile, "utf8").trim(), "M4N5P6Q7R8");
+    assert.deepEqual(client.wsHelloFrame(), {
+      type: "hello",
+      client: "bbchat-mcp/0.1.0",
+      installation_id: "M4N5P6Q7R8",
+    });
+
+    await client.whoami();
+    assert.equal(seenHeaders[1]["X-BBChat-Installation-Id"], "M4N5P6Q7R8");
+
+    const client2 = new BbchatClient({
+      url: "http://localhost:8080",
+      token: "bbpat_test",
+      installationIdFile: idFile,
+      env: {},
+    });
+    assert.equal(client2.installationId, "M4N5P6Q7R8");
+
+    const clientEnv = new BbchatClient({
+      url: "http://localhost:8080",
+      token: "bbpat_test",
+      installationIdFile: idFile,
+      env: { BBCHAT_INSTALLATION_ID: "custom999" },
+    });
+    assert.equal(clientEnv.installationId, "CUSTOM999");
+
+    const fallbackFile = path.join(dir, "fallback-id");
+    const clientFallback = new BbchatClient({
+      url: "http://localhost:8080",
+      token: "bbpat_test",
+      installationIdFile: fallbackFile,
+      env: {},
+    });
+    await clientFallback.whoami();
+    assert.match(clientFallback.installationId || "", /^[ABCDEFGHJKMNPQRSTVWXYZ23456789]{10}$/);
+    assert.equal(fs.readFileSync(fallbackFile, "utf8").trim(), clientFallback.installationId);
+  } finally {
+    globalThis.fetch = origFetch;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

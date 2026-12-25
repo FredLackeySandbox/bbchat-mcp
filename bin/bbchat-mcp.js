@@ -95,7 +95,12 @@ async function runDoctor(opts) {
     token: opts.token,
     configPath: opts.configPath,
   });
-  const client = new BbchatClient({ url: creds.url, token: creds.token, alias: creds.alias });
+  const client = new BbchatClient({
+    url: creds.url,
+    token: creds.token,
+    alias: creds.alias,
+    configPath: opts.configPath,
+  });
   const who = await client.whoami();
   const user = who?.user || {};
   const ws = who?.workspaces?.[0] || {};
@@ -116,6 +121,9 @@ async function runDoctor(opts) {
     }, 8000);
     sock.addEventListener("open", () => {
       clearTimeout(timer);
+      try {
+        sock.send(JSON.stringify(client.wsHelloFrame()));
+      } catch {}
       console.log("WebSocket:  OK (live handshake succeeded)");
       try {
         sock.close();

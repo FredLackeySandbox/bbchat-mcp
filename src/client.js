@@ -1,5 +1,108 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { resolveConfigPath } from "./config.js";
 import { markdownToRichtext } from "./richtext.js";
+
+export const INSTALLATION_ID_RE = /^[A-Z0-9]{6,16}$/;
+export const CROCKFORD_ALPHABET = "ABCDEFGHJKMNPQRSTVWXYZ23456789";
+
+function readPackageVersion() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    if (typeof parsed?.version === "string" && parsed.version.trim()) {
+      return parsed.version.trim();
+    }
+  } catch {}
+  return "0.1.0";
+}
+
+export const CLIENT_VERSION = readPackageVersion();
+export const CLIENT_ID = `bbchat-mcp/${CLIENT_VERSION}`;
+
+export function normalizeInstallationId(raw) {
+  const s = String(raw ?? "").trim().toUpperCase();
+  return INSTALLATION_ID_RE.test(s) ? s : null;
+}
+
+export function generateInstallationId(length = 10) {
+  const bytes = crypto.randomBytes(length);
+  let out = "";
+  for (let i = 0; i < length; i += 1) {
+    out += CROCKFORD_ALPHABET[bytes[i] % CROCKFORD_ALPHABET.length];
+  }
+  return out;
+}
+
+export function resolveInstallationIdFile({
+  installationIdFile = "",
+  configPath = "",
+  env = process.env,
+} = {}) {
+  const explicit = String(installationIdFile || env?.BBCHAT_INSTALLATION_ID_FILE || "").trim();
+  if (explicit) return explicit;
+  return path.join(path.dirname(resolveConfigPath(configPath)), "installation-id");
+}
+
+export function createInstallationIdStore({
+  filePath = "",
+  configPath = "",
+  env = process.env,
+  explicitId = "",
+} = {}) {
+  const resolvedPath =
+    filePath === null
+      ? null
+      : resolveInstallationIdFile({ installationIdFile: filePath, configPath, env });
+  const override = normalizeInstallationId(explicitId || env?.BBCHAT_INSTALLATION_ID || "");
+  let currentId = override;
+
+  if (!currentId && resolvedPath) {
+    try {
+      if (fs.existsSync(resolvedPath)) {
+        currentId = normalizeInstallationId(fs.readFileSync(resolvedPath, "utf8"));
+      }
+    } catch {}
+  }
+
+  const persist = (id) => {
+    if (!resolvedPath || override) return;
+    try {
+      fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
+      fs.writeFileSync(resolvedPath, `${id}\n`, { encoding: "utf8", mode: 0o600 });
+    } catch {}
+  };
+
+  return {
+    filePath: resolvedPath,
+    get() {
+      return currentId;
+    },
+    captureFromResponse(res, parsedBody = null) {
+      if (currentId) return currentId;
+      const fromHeader = normalizeInstallationId(res?.headers?.get?.("x-bbchat-installation-id"));
+      const fromBody = normalizeInstallationId(parsedBody?.installation_id);
+      const chosen = fromHeader || fromBody || (res?.ok ? generateInstallationId(10) : null);
+      if (!chosen) return null;
+      currentId = chosen;
+      persist(chosen);
+      return currentId;
+    },
+    ensureLocal() {
+      if (currentId) return currentId;
+      currentId = generateInstallationId(10);
+      persist(currentId);
+      return currentId;
+    },
+  };
+}
+
+export function buildWsHelloFrame(clientId = CLIENT_ID, installationId = null) {
+  const frame = { type: "hello", client: clientId };
+  const id = normalizeInstallationId(installationId);
+  if (id) frame.installation_id = id;
+  return frame;
+}
 
 export const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -24,36 +127,70 @@ export const COMMON_EMOJI_SHORTCODES = {
 };
 
 export class BbchatClient {
-  constructor({ url, token, alias = "" }) {
+  constructor({
+    url,
+    token,
+    alias = "",
+    clientName = CLIENT_ID,
+    installationId = "",
+    installationIdFile = "",
+    configPath = "",
+    env = process.env,
+  }) {
     this.baseUrl = String(url || "").trim().replace(/\/+$/, "");
     this.token = String(token || "").trim();
     this.alias = alias;
+    this.clientName = String(clientName || CLIENT_ID).trim() || CLIENT_ID;
+    this.installationStore = createInstallationIdStore({
+      filePath: installationIdFile,
+      configPath,
+      env,
+      explicitId: installationId,
+    });
+  }
+
+  get installationId() {
+    return this.installationStore.get();
   }
 
   headers() {
+    const installId = this.installationStore.get();
     return {
       Authorization: `Bearer ${this.token}`,
       Accept: "application/json",
       "Content-Type": "application/json",
+      "X-BBChat-Client": this.clientName,
+      "User-Agent": this.clientName,
+      ...(installId ? { "X-BBChat-Installation-Id": installId } : {}),
     };
   }
 
-  async request(method, path, body = undefined) {
-    const res = await fetch(`${this.baseUrl}${path}`, {
+  wsHelloFrame() {
+    return buildWsHelloFrame(this.clientName, this.installationStore.get());
+  }
+
+  async request(method, reqPath, body = undefined) {
+    const res = await fetch(`${this.baseUrl}${reqPath}`, {
       method,
       headers: this.headers(),
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(25_000),
     });
     if (!res.ok) {
+      this.installationStore.captureFromResponse(res, null);
       const text = await res.text().catch(() => "");
       throw new Error(
-        `BotBrain Chat ${method} ${path} failed (${res.status}): ${text.slice(0, 300)}`,
+        `BotBrain Chat ${method} ${reqPath} failed (${res.status}): ${text.slice(0, 300)}`,
       );
     }
-    if (res.status === 204) return { ok: true };
+    if (res.status === 204) {
+      this.installationStore.captureFromResponse(res, null);
+      return { ok: true };
+    }
     const raw = await res.text();
-    return raw.trim() ? JSON.parse(raw) : { ok: true };
+    const parsed = raw.trim() ? JSON.parse(raw) : { ok: true };
+    this.installationStore.captureFromResponse(res, parsed);
+    return parsed;
   }
 
   async whoami() {
